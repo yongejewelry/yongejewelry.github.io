@@ -22,7 +22,7 @@
 //     TWILIO_FROM         Text    your Twilio phone number, e.g. +18445550123
 //
 // Routes:
-//   GET  /stock  -> { sold: { "<product id>": <units sold online> } }
+//   GET  /stock  -> { sold: { "<product id>": <units sold online>, "<product id>::<size or length>": <units of that option> } }
 //   POST /pay    -> charges the card token from Square's card form, records the order in Square, sends receipts
 
 const SOURCE_NAME = 'Yonge Jewelry website';   // tags website orders so stock can be counted from Square
@@ -142,9 +142,35 @@ function readCatalogue(text) {
     let price = typeof p.price === 'string' ? p.price.replace(/[^\d.]/g, '') : p.price;
     price = price === null || price === '' || price === undefined || isNaN(+price) ? null : Math.round(+price * 100) / 100;
     const qty = parseInt(p.qty, 10);
-    out.push({ id, name: String(p.name || `Piece #${id}`).trim(), category: String(p.category || '').trim(), material: String(p.material || '').trim(), qty: isNaN(qty) ? 1 : Math.max(0, qty), price });
+    const item = { id, name: String(p.name || `Piece #${id}`).trim(), category: String(p.category || '').trim(), material: String(p.material || '').trim(), qty: isNaN(qty) ? 1 : Math.max(0, qty), price, options: [] };
+    // Sizes, lengths and colours: "options": [{ "label": "7", "qty": 2 }, { "label": "8", "qty": 1, "price": 95 }]
+    if (Array.isArray(p.options)) {
+      const labels = new Set();
+      for (const o of p.options) {
+        if (!o || typeof o !== 'object') continue;
+        const label = String(o.label == null ? '' : o.label).trim();
+        if (!label || labels.has(label)) continue;
+        labels.add(label);
+        const q = parseInt(o.qty, 10);
+        let op = typeof o.price === 'string' ? o.price.replace(/[^\d.]/g, '') : o.price;
+        op = op === null || op === '' || op === undefined || isNaN(+op) ? null : Math.round(+op * 100) / 100;
+        item.options.push({ label, qty: isNaN(q) ? 1 : Math.max(0, q), price: op });
+      }
+      if (item.options.length) item.qty = item.options.reduce((a, o) => a + o.qty, 0);
+    }
+    out.push(item);
   }
   return out;
+}
+
+// The key stock is counted under: "12" for a piece, "12::7" for size 7 of it.
+const optionKey = (id, label) => `${id}::${label}`;
+
+// "7" on a ring reads "Size 7"; a length or colour reads as typed.
+function optionText(product, label) {
+  let l = String(label);
+  if (product.category === 'Rings') l = l.replace(/(^|\s)(\d+(\.\d+)?)$/, (m, sp, n) => sp + (sp ? 'size ' : 'Size ') + n);
+  return l.charAt(0).toUpperCase() + l.slice(1);
 }
 
 async function square(env, path, body) {
@@ -177,7 +203,11 @@ async function soldCounts(env) {
       if (!order.tenders || !order.tenders.length) continue;   // created but never paid
       for (const line of order.line_items || []) {
         const sku = line.metadata && line.metadata.sku;
-        if (sku) sold[sku] = (sold[sku] || 0) + Number(line.quantity || 0);
+        if (!sku) continue;
+        const n = Number(line.quantity || 0);
+        sold[sku] = (sold[sku] || 0) + n;
+        const option = line.metadata.option;
+        if (option) sold[optionKey(sku, option)] = (sold[optionKey(sku, option)] || 0) + n;
       }
     }
     cursor = page.cursor;
@@ -197,7 +227,8 @@ function shippingFor(subtotal, country, province) {
 }
 
 // ---------- POST /pay ----------
-// Body: { sourceId, idempotencyKey, ref, items: [{ id, qty }], destination: { country, province }, buyer: {...} }
+// Body: { sourceId, idempotencyKey, ref, items: [{ id, qty, option }], destination: { country, province }, buyer: {...} }
+// option is the size, length or colour label from products.json; it is required for a piece that has options.
 // Prices, stock, shipping and tax are recomputed here, never trusted from the browser.
 
 async function pay(request, env, cors, ctx) {
@@ -219,14 +250,32 @@ async function pay(request, env, cors, ctx) {
   for (const it of items) {
     const product = catalogue.get(String(it.id));
     const qty = Math.floor(Number(it.qty));
-    if (!product || product.price == null || !(qty >= 1)) return json({ error: 'One of the pieces in your cart is not available online.' }, 400, cors);
-    lines.push({ product, qty });
-    subtotal += product.price * qty;
+    if (!product || !(qty >= 1)) return json({ error: 'One of the pieces in your cart is not available online.' }, 400, cors);
+    let option = null;
+    if (product.options.length) {
+      option = product.options.find((o) => o.label === String(it.option == null ? '' : it.option).trim()) || null;
+      if (!option) return json({ error: `Please choose a size or length for the ${product.name}.` }, 400, cors);
+    }
+    const price = option && option.price != null ? option.price : product.price;
+    if (price == null) return json({ error: 'One of the pieces in your cart is not available online.' }, 400, cors);
+    lines.push({ product, option, qty, price, key: option ? optionKey(product.id, option.label) : String(product.id) });
+    subtotal += price * qty;
   }
 
   try {
     const sold = await soldCounts(env);
-    const soldOut = lines.filter(({ product, qty }) => product.qty - (sold[String(product.id)] || 0) < qty).map(({ product }) => product.id);
+    // Check each line against its option's stock, and each piece against its stock across all of its options.
+    const perPiece = new Map();
+    for (const l of lines) perPiece.set(String(l.product.id), (perPiece.get(String(l.product.id)) || 0) + l.qty);
+    const perKey = new Map();
+    for (const l of lines) perKey.set(l.key, (perKey.get(l.key) || 0) + l.qty);
+    const soldOut = [];
+    for (const l of lines) {
+      const id = String(l.product.id);
+      const pieceShort = l.product.qty - (sold[id] || 0) < perPiece.get(id);
+      const optionShort = l.option && l.option.qty - (sold[l.key] || 0) < perKey.get(l.key);
+      if ((pieceShort || optionShort) && !soldOut.includes(l.key)) soldOut.push(l.key);
+    }
     if (soldOut.length) return json({ error: 'Some pieces have just sold.', soldOut }, 409, cors);
 
     const shipping = shippingFor(subtotal, country, province);
@@ -238,13 +287,18 @@ async function pay(request, env, cors, ctx) {
       location_id: locationId,
       reference_id: ref,
       source: { name: SOURCE_NAME },
-      line_items: lines.map(({ product, qty }) => ({
-        name: product.name,
-        quantity: String(qty),
-        base_price_money: { amount: cents(product.price), currency: CURRENCY },
-        metadata: { sku: String(product.id) },
-        note: product.material || undefined,
-      })),
+      line_items: lines.map(({ product, option, qty, price }) => {
+        const metadata = { sku: String(product.id) };
+        if (option) metadata.option = option.label.slice(0, 255);
+        const note = [option ? optionText(product, option.label) : '', product.material].filter(Boolean).join(' · ');
+        return {
+          name: product.name + (option ? ` (${optionText(product, option.label)})` : ''),
+          quantity: String(qty),
+          base_price_money: { amount: cents(price), currency: CURRENCY },
+          metadata,
+          note: note || undefined,
+        };
+      }),
     };
     if (shipping > 0) {
       order.service_charges = [{ uid: 'shipping', name: 'Shipping', amount_money: { amount: cents(shipping), currency: CURRENCY }, calculation_phase: 'SUBTOTAL_PHASE', taxable: true }];
@@ -376,11 +430,11 @@ function receiptData({ ref, order, payment, lines, shipping, subtotal, buyer, co
     name,
     first: name.split(/\s+/)[0] || '',
     email: clean(buyer.email, 254),
-    items: lines.map(({ product, qty }) => ({
+    items: lines.map(({ product, option, qty, price }) => ({
       name: product.name,
-      detail: `#${product.id}` + (product.material ? ` · ${MATERIAL[product.material] || product.material}` : ''),
+      detail: `#${product.id}` + (option ? ` · ${optionText(product, option.label)}` : '') + (product.material ? ` · ${MATERIAL[product.material] || product.material}` : ''),
       qty,
-      line: cents(product.price) * qty,
+      line: cents(price) * qty,
     })),
     subtotal: cents(subtotal),
     shipping: cents(shipping),

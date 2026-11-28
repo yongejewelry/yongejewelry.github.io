@@ -322,6 +322,11 @@ a.add{text-align:center;text-decoration:none}
 .qv-price{font-size:1.25rem}
 .qv-x{position:absolute;top:18px;right:20px;z-index:1}
 .qv-actions{display:grid;gap:12px}
+.qv-opt{display:grid;gap:6px}
+.qv-opt label{font:500 var(--t-xs)/1 var(--sans);letter-spacing:.24em;text-transform:uppercase;color:var(--fg2)}
+.qv-opt select{background:transparent;color:var(--fg);cursor:pointer}
+.qv-opt select option{color:#1a1714;background:#fff}
+.qv-opt[data-need] select{border-bottom-color:var(--acc)}
 @media (max-width:720px){.qv-card{grid-template-columns:minmax(0,1fr)}.qv-img img{max-height:50vh}}
 .qv.sms{z-index:45}
 .sms-card{width:min(720px,100%);grid-template-columns:minmax(0,1fr)}
@@ -714,6 +719,10 @@ a.add{text-align:center;text-decoration:none}
         <div><dt>Category</dt><dd id="qvCat"></dd></div>
         <div><dt>Availability</dt><dd id="qvStock"></dd></div>
       </dl>
+      <div class="qv-opt" id="qvOptWrap" hidden>
+        <label for="qvOpt" id="qvOptLabel">Size</label>
+        <select id="qvOpt"></select>
+      </div>
       <div class="qv-actions">
         <button class="add" type="button" id="qvAdd" data-add="">Add to cart</button>
         <a class="btn" id="qvText" href="sms:+14372126273">Text the shop about it</a>
@@ -822,6 +831,24 @@ a.add{text-align:center;text-decoration:none}
       var qty=parseInt(p.qty,10); qty=isNaN(qty)?1:Math.max(0,qty);
       var out={id:id,name:String(p.name||'Piece #'+id).trim(),category:String(p.category||'').trim(),material:String(p.material||'').trim(),qty:qty,price:price};
       if(p.photo) out.photo=String(p.photo).trim();
+      /* sizes, lengths, colours: "options": [{"label":"7","qty":2}, {"label":"8","qty":1,"price":95}] */
+      if(Array.isArray(p.options)){
+        var labels={},opts=[];
+        p.options.forEach(function(o){
+          if(!o||typeof o!=='object') return;
+          var label=String(o.label==null?'':o.label).trim(); if(!label||labels[label]) return; labels[label]=1;
+          var q=parseInt(o.qty,10); q=isNaN(q)?1:Math.max(0,q);
+          var op=o.price; if(typeof op==='string') op=op.replace(/[^\d.]/g,'');
+          op=(op===null||op===''||op===undefined||isNaN(+op))?null:Math.round(+op*100)/100;
+          opts.push({label:label,qty:q,price:op});
+        });
+        if(opts.length){
+          out.options=opts;
+          out.qty=opts.reduce(function(a,o){return a+o.qty},0);
+          var ps=opts.map(function(o){return o.price!=null?o.price:out.price}).filter(function(v){return v!=null});
+          if(ps.length){out.price=Math.min.apply(null,ps); out.priceVaries=ps.some(function(v){return v!==ps[0]})}
+        }
+      }
       return out;
     }).filter(Boolean);
   }
@@ -845,24 +872,63 @@ a.add{text-align:center;text-decoration:none}
   }
   function money(n){return '$'+Number(n).toLocaleString('en-CA')}
   function money2(n){return '$'+Number(n).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2})}
-  function priceText(p){return p.price!=null?money(p.price):'Price on request'}
+  function priceText(p){return p.price!=null?(p.priceVaries?'From '+money(p.price):money(p.price)):'Price on request'}
+
+  /* ================= options (size, length, colour) ================= */
+  function hasOpts(p){return !!(p&&p.options&&p.options.length)}
+  function optOf(p,label){if(!hasOpts(p)||label==null) return null;for(var i=0;i<p.options.length;i++) if(p.options[i].label===label) return p.options[i];return null}
+  function keyOf(id,label){return label==null||label===''?String(id):id+'::'+label}
+  function parseKey(k){var i=String(k).indexOf('::');return i<0?{id:String(k),label:null}:{id:String(k).slice(0,i),label:String(k).slice(i+2)}}
+  function priceOf(p,o){return o&&o.price!=null?o.price:p.price}
+  function optKind(p){
+    var ls=p.options.map(function(o){return o.label});
+    if(ls.every(function(l){return /^(\d+(\.\d+)?|adjustable)$/i.test(l)})) return 'size';
+    if(ls.every(function(l){return /^\d+(\.\d+)?\s*("|in|inch|inches)?$/i.test(l)})&&p.category!=='Rings') return 'length';
+    if(ls.every(function(l){return /^\d+(\.\d+)?\s*mm\s+\d+(\.\d+)?\s*"$/i.test(l)})) return 'width';
+    return 'option';
+  }
+  function optTitle(p){return {size:'Ring size',length:'Length',width:'Width and length',option:'Option'}[optKind(p)]}
+  function optShort(p){return {size:'Choose size',length:'Choose length',width:'Choose size',option:'Choose option'}[optKind(p)]}
+  function optPrompt(p){return {size:'Choose a size',length:'Choose a length',width:'Choose width and length',option:'Choose an option'}[optKind(p)]}
+  function optText(p,o){
+    var l=o.label;
+    if(p.category==='Rings') l=l.replace(/(^|\s)(\d+(\.\d+)?)$/,function(m,sp,n){return sp+(sp?'size ':'Size ')+n});
+    return l.charAt(0).toUpperCase()+l.slice(1);
+  }
+  function lineName(p,o){return p.name+(o?' ('+optText(p,o)+')':'')}
 
   /* ================= stock: units sold online, from the shared store / Square / this device ================= */
   var soldRemote={},soldLocal={},sold={},buying={},db=null,cartNotice='';
   try{var sl=JSON.parse(localStorage.getItem('yj-stock')||'{}');Object.keys(sl).forEach(function(k){if(sl[k]>0)soldLocal[k]=sl[k]|0})}catch(e){}
   function saveSoldLocal(){try{localStorage.setItem('yj-stock',JSON.stringify(soldLocal))}catch(e){}}
   function merge(){sold={};[soldRemote,soldLocal].forEach(function(m){Object.keys(m).forEach(function(k){sold[k]=(sold[k]||0)+(m[k]||0)})})}
-  function remaining(p){return Math.max(0,(p.qty||0)-(sold[p.id]||0))}
+  function base(p){return Math.max(0,(p.qty||0)-(sold[p.id]||0))}
+  function optRaw(p,o){return Math.max(0,o.qty-(sold[keyOf(p.id,o.label)]||0))}
+  function remaining(p){var r=base(p);if(hasOpts(p)) r=Math.min(r,p.options.reduce(function(a,o){return a+optRaw(p,o)},0));return r}
+  function remainingOpt(p,o){return Math.min(optRaw(p,o),remaining(p))}
+  function inCartOf(p){return Object.keys(cart).reduce(function(a,k){return parseKey(k).id===String(p.id)?a+cart[k]:a},0)}
+  /* most of one line the cart can hold: the option's stock, and the piece's stock shared across its options */
+  function maxFor(p,o){var k=keyOf(p.id,o&&o.label),other=inCartOf(p)-(cart[k]||0),r=Math.max(0,remaining(p)-other);return o?Math.min(r,remainingOpt(p,o)):r}
   function stockLabel(p){var r=remaining(p);return r<=0?'Sold':(r===1?'Only one':(r<=3?'Only '+r+' left':''))}
   function tagline(p){var l=stockLabel(p);return (l?'<b>'+l+'</b> · ':'')+esc(matLabel(p))}
 
   /* ================= cart ================= */
   var cart={};
-  function restoreCart(){try{var c=JSON.parse(localStorage.getItem('yj-cart')||'{}');Object.keys(c).forEach(function(k){var p=byId[k];if(p&&p.price!=null&&c[k]>0)cart[k]=Math.min(c[k]|0,Math.max(1,p.qty))})}catch(e){}}
+  function restoreCart(){try{var c=JSON.parse(localStorage.getItem('yj-cart')||'{}');Object.keys(c).forEach(function(k){
+    var x=parseKey(k),p=byId[x.id]; if(!p||!(c[k]>0)) return;
+    var o=optOf(p,x.label); if(hasOpts(p)?!o:x.label!=null) return;   /* a size that no longer exists, or a piece that now needs one */
+    if(priceOf(p,o)==null) return;
+    cart[keyOf(p.id,o&&o.label)]=Math.min(c[k]|0,Math.max(1,o?o.qty:p.qty));
+  })}catch(e){}}
   function save(){try{localStorage.setItem('yj-cart',JSON.stringify(cart))}catch(e){}}
-  function inCart(){return PRODUCTS.filter(function(p){return cart[p.id]>0})}
-  function count(){return inCart().reduce(function(a,p){return a+cart[p.id]},0)}
-  function subtotal(){return inCart().reduce(function(a,p){return a+cart[p.id]*p.price},0)}
+  /* each cart line: one piece, in one size or length */
+  function inCart(){return Object.keys(cart).map(function(k){
+    var x=parseKey(k),p=byId[x.id]; if(!p||!(cart[k]>0)) return null;
+    var o=optOf(p,x.label); if(x.label!=null&&!o) return null;
+    return {key:k,id:p.id,p:p,o:o,qty:cart[k],price:priceOf(p,o),name:lineName(p,o)};
+  }).filter(Boolean)}
+  function count(){return inCart().reduce(function(a,l){return a+l.qty},0)}
+  function subtotal(){return inCart().reduce(function(a,l){return a+l.qty*l.price},0)}
 
   /* ================= shop grid ================= */
   var grid=$('pieces'),view={cat:'all',metal:'all',sort:'featured',q:'',shown:PAGE_SIZE};
@@ -885,6 +951,10 @@ a.add{text-align:center;text-decoration:none}
   }
   function addButton(p){
     if(p.price==null) return '<a class="add" href="#book" data-piece="'+p.id+'">Ask about price</a>';
+    if(hasOpts(p)){
+      if(p.options.length===1) return '<button class="add" type="button" data-add="'+p.id+'" data-opt="'+esc(p.options[0].label)+'">Add to cart</button>';
+      return '<button class="add" type="button" data-choose="'+p.id+'">'+esc(optShort(p))+'</button>';
+    }
     return '<button class="add" type="button" data-add="'+p.id+'">Add to cart</button>';
   }
   function cardHTML(p){
@@ -914,8 +984,14 @@ a.add{text-align:center;text-decoration:none}
   function paintButtons(){
     document.querySelectorAll('[data-add]').forEach(function(b){
       var p=byId[b.getAttribute('data-add')]; if(!p) return;
-      var r=remaining(p),c=cart[p.id]||0,full=r>0&&c>=r;
-      b.disabled=r<=0; b.textContent=r<=0?'Sold':(full?'In your cart':'Add to cart'); b.classList.toggle('in',full);
+      var label=b.hasAttribute('data-opt')?b.getAttribute('data-opt'):null,o=optOf(p,label);
+      if(hasOpts(p)&&!o){b.disabled=remaining(p)<=0;b.textContent=remaining(p)<=0?'Sold':optPrompt(p);b.classList.remove('in');return}
+      var r=o?remainingOpt(p,o):remaining(p),c=cart[keyOf(p.id,o&&o.label)]||0,full=r>0&&maxFor(p,o)<=0;
+      b.disabled=r<=0; b.textContent=r<=0?'Sold':(full?'In your cart':'Add to cart'); b.classList.toggle('in',full&&c>0);
+    });
+    document.querySelectorAll('[data-choose]').forEach(function(b){
+      var p=byId[b.getAttribute('data-choose')]; if(!p) return;
+      var r=remaining(p); b.disabled=r<=0; b.textContent=r<=0?'Sold':optShort(p);
     });
   }
   document.querySelectorAll('.chip').forEach(function(c){
@@ -932,28 +1008,49 @@ a.add{text-align:center;text-decoration:none}
   $('showMore').addEventListener('click',function(){view.shown+=PAGE_SIZE;renderGrid()});
 
   /* ================= quick view ================= */
-  var qv=$('qv'),qvCard=qv.querySelector('.qv-card'),qvFocus=null,qvId=null;
-  function openView(id){
+  var qv=$('qv'),qvCard=qv.querySelector('.qv-card'),qvFocus=null,qvId=null,qvSel=null,qvOpt=$('qvOpt');
+  qvOpt.addEventListener('change',function(){qvSel=this.value||null;$('qvOptWrap').removeAttribute('data-need');paintView()});
+  function fillOpts(p){
+    var wrap=$('qvOptWrap'); wrap.removeAttribute('data-need');
+    if(!hasOpts(p)){wrap.hidden=true;qvOpt.innerHTML='';qvSel=null;return}
+    var avail=p.options.filter(function(o){return remainingOpt(p,o)>0});
+    if(qvSel&&!optOf(p,qvSel)) qvSel=null;
+    if(!qvSel&&(p.options.length===1||avail.length===1)) qvSel=(avail[0]||p.options[0]).label;
+    $('qvOptLabel').textContent=optTitle(p);
+    var html=p.options.length>1?'<option value="">'+esc(optPrompt(p))+'</option>':'';
+    p.options.forEach(function(o){
+      var r=remainingOpt(p,o),pr=priceOf(p,o);
+      html+='<option value="'+esc(o.label)+'"'+(r<=0?' disabled':'')+(o.label===qvSel?' selected':'')+'>'+esc(optText(p,o))+
+        (p.priceVaries&&pr!=null?' · '+money(pr):'')+(r<=0?' · sold':(r===1?' · last one':''))+'</option>';
+    });
+    qvOpt.innerHTML=html; qvOpt.value=qvSel||''; wrap.hidden=false;
+  }
+  function openView(id,needOpt){
     var p=byId[id]; if(!p) return;
+    if(String(qvId)!==String(id)) qvSel=null;
     qvId=id; if(qv.hidden) qvFocus=document.activeElement;
     $('qvImg').src=imgOf(p); $('qvImg').alt=p.name;
     $('qvName').textContent=p.name; $('qvCat').textContent=p.category; $('qvMat').textContent=matLabel(p);
-    paintView(); qv.hidden=false; lockScroll(); qvCard.focus();
+    paintView(); qv.hidden=false; lockScroll();
+    if(needOpt&&hasOpts(p)&&!qvSel){$('qvOptWrap').setAttribute('data-need','');qvOpt.focus()} else qvCard.focus();
   }
   function paintView(){
     var p=byId[qvId]; if(!p||qv.hidden&&qvId==null) return;
-    var r=remaining(p),out=r<=0;
+    fillOpts(p);
+    var o=optOf(p,qvSel),r=o?remainingOpt(p,o):remaining(p),out=remaining(p)<=0;
     $('qvTag').textContent=stockLabel(p)||'In stock';
-    $('qvPrice').textContent=priceText(p); $('qvPrice').classList.toggle('por',p.price==null);
-    $('qvStock').textContent=out?'Sold':(r===1?'One in stock':r+' in stock')+', online and at 29 St Andrew St';
+    var pr=o?priceOf(p,o):null;
+    $('qvPrice').textContent=pr!=null?money(pr):priceText(p); $('qvPrice').classList.toggle('por',p.price==null);
+    $('qvStock').textContent=out?'Sold':(o&&r<=0?optText(p,o)+' is sold':(r===1?'One in stock':r+' in stock')+(o?' in '+optText(p,o).toLowerCase():'')+', online and at 29 St Andrew St');
     $('qvSold').hidden=!out; qvCard.classList.toggle('sold',out);
     var add=$('qvAdd'); add.hidden=p.price==null; add.setAttribute('data-add',p.id);
+    if(o) add.setAttribute('data-opt',o.label); else add.removeAttribute('data-opt');
     $('qvEnq').setAttribute('data-piece',p.id); $('qvEnq').hidden=out;
     $('qvText').hidden=out;
-    $('qvText').href=smsHref('Hello Yonge Jewelry, could I see the '+p.name+(p.price!=null?' ('+money(p.price)+')':'')+' in store?');
+    $('qvText').href=smsHref('Hello Yonge Jewelry, could I see the '+lineName(p,o)+(pr!=null?' ('+money(pr)+')':(p.price!=null?' ('+priceText(p)+')':''))+' in store?');
     paintButtons();
   }
-  function closeView(){if(qv.hidden) return;qv.hidden=true;qvId=null;lockScroll();try{if(qvFocus&&document.contains(qvFocus)) qvFocus.focus()}catch(e){}}
+  function closeView(){if(qv.hidden) return;qv.hidden=true;qvId=null;qvSel=null;lockScroll();try{if(qvFocus&&document.contains(qvFocus)) qvFocus.focus()}catch(e){}}
 
   /* ================= checkout ================= */
   var TAX={AB:.05,BC:.12,MB:.12,NB:.15,NL:.15,NS:.14,NT:.05,NU:.05,ON:.13,PE:.15,QC:.14975,SK:.11,YT:.05};
@@ -970,19 +1067,19 @@ a.add{text-align:center;text-decoration:none}
   }
   function taxName(code,prov,rate){return code==='CA'?'Tax ('+PROV[prov]+', '+(+(rate*100).toFixed(3))+'%)':(code==='US'?'Tax':'Tax and duties')}
   function taxValue(code,t){return code==='CA'?money2(t.tax):(code==='US'?'Not collected here':'May apply on delivery')}
-  function lineHTML(p,edit){
-    var q=cart[p.id],r=remaining(p),extra='';
+  function lineHTML(l,edit){
+    var p=l.p,q=l.qty,room=maxFor(p,l.o),extra='',k=esc(l.key);
     if(edit){
-      if(r>1) extra+='<span class="qty"><button type="button" data-qty="-1" data-id="'+p.id+'" aria-label="One fewer">−</button><span>'+q+'</span><button type="button" data-qty="1" data-id="'+p.id+'" aria-label="One more"'+(q>=r?' disabled':'')+'>+</button></span>';
-      extra+='<button class="mini" type="button" data-remove="'+p.id+'">Remove</button>';
+      if(room>1||q>1) extra+='<span class="qty"><button type="button" data-qty="-1" data-id="'+k+'" aria-label="One fewer">−</button><span>'+q+'</span><button type="button" data-qty="1" data-id="'+k+'" aria-label="One more"'+(q>=room?' disabled':'')+'>+</button></span>';
+      extra+='<button class="mini" type="button" data-remove="'+k+'">Remove</button>';
     }else if(q>1) extra='<span class="tag">Quantity '+q+'</span>';
-    return '<div class="line-item"><img src="'+imgOf(p)+'" alt="" width="64" height="80"><div class="d"><h3>'+esc(p.name)+'</h3><span class="tag">'+esc(matLabel(p))+'</span>'+extra+'</div><span class="price">'+money(p.price*q)+'</span></div>';
+    return '<div class="line-item"><img src="'+imgOf(p)+'" alt="" width="64" height="80"><div class="d"><h3>'+esc(p.name)+'</h3>'+(l.o?'<span class="tag">'+esc(optText(p,l.o))+'</span>':'')+'<span class="tag">'+esc(matLabel(p))+'</span>'+extra+'</div><span class="price">'+money(l.price*q)+'</span></div>';
   }
   function dest(){var c=coCountry.value;return {code:c,prov:c==='CA'?coProv.value:'',name:coCountry.options[coCountry.selectedIndex].text}}
   function mode(){return $('m-store').checked?'store':'online'}
   function storeMessage(items){
     return 'Hello Yonge Jewelry, I would like to book a time to see '+(items.length>1?'these pieces':'this piece')+' in store: '+
-      items.map(function(p){return p.name+' ('+money(p.price)+')'}).join(', ')+'.';
+      items.map(function(l){return (l.qty>1?l.qty+' × ':'')+l.name+' ('+money(l.price)+')'}).join(', ')+'.';
   }
   function renderCheckout(){
     var items=inCart(),has=items.length>0,st=coState;
@@ -997,7 +1094,7 @@ a.add{text-align:center;text-decoration:none}
     $('coEmpty').hidden=st!=='empty';
     $('coNotice').hidden=!cartNotice||st==='done'; $('coNotice').textContent=cartNotice;
     if(!has) return;
-    var d=dest(),sub=subtotal(),t=totals(sub,d.code,d.prov),lines=items.map(function(p){return lineHTML(p,false)}).join('');
+    var d=dest(),sub=subtotal(),t=totals(sub,d.code,d.prov),lines=items.map(function(l){return lineHTML(l,false)}).join('');
     $('coLines').innerHTML=lines; $('storeLines').innerHTML=lines;
     $('coSum').innerHTML='<div><span>Subtotal</span><span>'+money2(sub)+'</span></div>'+
       '<div><span>Shipping</span><span>'+(t.ship?money2(t.ship):'Free')+'</span></div>'+
@@ -1009,7 +1106,7 @@ a.add{text-align:center;text-decoration:none}
   function render(){
     var items=inCart();
     $('cartCount').textContent=count();
-    $('cartLines').innerHTML=(cartNotice?'<p class="notice">'+esc(cartNotice)+'</p>':'')+(items.length?items.map(function(p){return lineHTML(p,true)}).join(''):'<p class="empty">Your cart is empty.</p>');
+    $('cartLines').innerHTML=(cartNotice?'<p class="notice">'+esc(cartNotice)+'</p>':'')+(items.length?items.map(function(l){return lineHTML(l,true)}).join(''):'<p class="empty">Your cart is empty.</p>');
     $('cartFoot').hidden=!items.length;
     $('cartSub').textContent=money2(subtotal());
     paintButtons();
@@ -1018,10 +1115,10 @@ a.add{text-align:center;text-decoration:none}
   function stockChanged(){
     merge();
     var gone=[];
-    Object.keys(cart).forEach(function(id){
-      var p=byId[id]; if(!p||buying[id]) return;
-      var r=remaining(p);
-      if(r<=0){gone.push(p.name);delete cart[id]} else if(cart[id]>r) cart[id]=r;
+    Object.keys(cart).forEach(function(k){
+      var x=parseKey(k),p=byId[x.id]; if(!p){delete cart[k];return} if(buying[k]) return;
+      var o=optOf(p,x.label),r=maxFor(p,o);
+      if(r<=0){gone.push(lineName(p,o));delete cart[k]} else if(cart[k]>r) cart[k]=r;
     });
     if(gone.length){cartNotice='Just sold and removed from your cart: '+gone.join(', ')+'.';save()}
     renderGrid(); paintHero(); if(!qv.hidden) paintView(); render();
@@ -1076,10 +1173,10 @@ a.add{text-align:center;text-decoration:none}
     var region=d.code==='CA'?d.prov:(d.code==='US'?f.state.value.trim():'');
     var buyer={name:f.name.value.trim(),email:f.email.value.trim(),phone:f.phone.value.trim(),address:f.addr.value.trim(),city:f.city.value.trim(),region:region,postal:f.postal.value.trim(),country:d.code};
     var out=['Order '+ref,''];
-    items.forEach(function(p){out.push(cart[p.id]+' × '+p.name+' (#'+p.id+', '+matLabel(p)+'), '+money2(p.price*cart[p.id]))});
+    items.forEach(function(l){out.push(l.qty+' × '+l.name+' (#'+l.id+', '+matLabel(l.p)+'), '+money2(l.price*l.qty))});
     out.push('','Subtotal: '+money2(sub),'Shipping: '+(t.ship?money2(t.ship):'Free'),taxName(d.code,d.prov,t.rate)+': '+taxValue(d.code,t),'Total: '+money2(t.total),'','Ship to:',buyer.name,buyer.address,buyer.city+(region?', '+region:'')+'  '+buyer.postal,d.name,'','Email: '+buyer.email);
     if(buyer.phone) out.push('Phone: '+buyer.phone);
-    pending={ref:ref,items:items.map(function(p){return {id:p.id,qty:cart[p.id]}}),text:out.join('\n'),total:t.total,buyer:buyer,dest:{country:d.code,province:d.prov}};
+    pending={ref:ref,items:items.map(function(l){var it={id:l.id,qty:l.qty,key:l.key};if(l.o) it.option=l.o.label;return it}),text:out.join('\n'),total:t.total,buyer:buyer,dest:{country:d.code,province:d.prov}};
     cartNotice=''; coState='pay'; preparePay(); renderCheckout(); window.scrollTo(0,0);
   });
 
@@ -1139,7 +1236,7 @@ a.add{text-align:center;text-decoration:none}
     return initCard().then(function(card){return card.tokenize(details)}).then(function(r){
       if(!r||r.status!=='OK') throw {user:'Check your card details and try again.'};
       return fetch(API+'/pay',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({sourceId:r.token,idempotencyKey:uuid(),ref:o.ref,items:o.items,destination:o.dest,buyer:b})});
+        body:JSON.stringify({sourceId:r.token,idempotencyKey:uuid(),ref:o.ref,items:o.items.map(function(it){var x={id:it.id,qty:it.qty};if(it.option!=null) x.option=it.option;return x}),destination:o.dest,buyer:b})});
     }).then(function(res){
       return res.json().catch(function(){return {}}).then(function(j){
         if(res.ok&&j.ok) return {ok:true,receipt:j.receiptUrl||null,total:j.total,ref:j.ref||o.ref,sent:j.receipts||null};
@@ -1150,51 +1247,58 @@ a.add{text-align:center;text-decoration:none}
   }
 
   /* --- preview test payment: updates stock exactly as a real sale will --- */
-  function claim(id,qty,order){
-    var p=byId[id];
-    if(!db){ if(remaining(p)<qty) return Promise.resolve(false); soldLocal[id]=(soldLocal[id]||0)+qty; saveSoldLocal(); return Promise.resolve(true); }
-    var ref=db.doc('stock/'+id);
+  /* a sale counts against the piece (key "12") and, for a size or length, against that option too (key "12::7") */
+  function keysOf(it){return it.option!=null?[String(it.id),keyOf(it.id,it.option)]:[String(it.id)]}
+  function docOf(k){return db.doc('stock/'+encodeURIComponent(k))}
+  function claim(it,order){
+    var p=byId[it.id],o=optOf(p,it.option),qty=it.qty,ks=keysOf(it);
+    if(!db){ if((o?remainingOpt(p,o):remaining(p))<qty) return Promise.resolve(false); ks.forEach(function(k){soldLocal[k]=(soldLocal[k]||0)+qty}); saveSoldLocal(); return Promise.resolve(true); }
+    var ref=docOf(ks[0]),oref=ks[1]?docOf(ks[1]):null;
     return ref.acquire({holder:order,ttlMs:8000}).then(function(a){
       if(!a||!a.acquired) return false;
-      return ref.get().then(function(s){
-        var cur=(s.exists&&s.data()&&+s.data().sold)||0;
-        if(p.qty-cur<qty) return false;
-        return ref.set({sold:cur+qty,at:new Date().toISOString(),test:true}).then(function(){return true});
+      return Promise.all([ref.get(),oref?oref.get():null]).then(function(ss){
+        var cur=(ss[0].exists&&ss[0].data()&&+ss[0].data().sold)||0,ocur=(ss[1]&&ss[1].exists&&ss[1].data()&&+ss[1].data().sold)||0;
+        if(p.qty-cur<qty||(o&&o.qty-ocur<qty)) return false;
+        var at=new Date().toISOString();
+        return ref.set({sold:cur+qty,at:at,test:true}).then(function(){return oref?oref.set({sold:ocur+qty,at:at,test:true}):null}).then(function(){return true});
       });
     });
   }
-  function release(id,qty,order){
-    if(!db){soldLocal[id]=Math.max(0,(soldLocal[id]||0)-qty);saveSoldLocal();return Promise.resolve()}
-    var ref=db.doc('stock/'+id);
-    return ref.acquire({holder:order+'-undo',ttlMs:8000}).then(function(){return ref.get()}).then(function(s){
-      var cur=(s.exists&&s.data()&&+s.data().sold)||0,next=Math.max(0,cur-qty);
-      return next?ref.set({sold:next,at:new Date().toISOString(),test:true}):ref.delete();
-    }).then(function(){},function(){});
+  function release(it,order){
+    var ks=keysOf(it),qty=it.qty;
+    if(!db){ks.forEach(function(k){soldLocal[k]=Math.max(0,(soldLocal[k]||0)-qty)});saveSoldLocal();return Promise.resolve()}
+    return ks.reduce(function(c,k){return c.then(function(){
+      var ref=docOf(k);
+      return ref.acquire({holder:order+'-undo',ttlMs:8000}).then(function(){return ref.get()}).then(function(s){
+        var cur=(s.exists&&s.data()&&+s.data().sold)||0,next=Math.max(0,cur-qty);
+        return next?ref.set({sold:next,at:new Date().toISOString(),test:true}):ref.delete();
+      });
+    })},Promise.resolve()).then(function(){},function(){});
   }
   function testPay(o){
     var got=[],taken=[];
-    return o.items.reduce(function(c,it){return c.then(function(){return claim(it.id,it.qty,o.ref).then(function(ok){(ok?got:taken).push(it)})})},Promise.resolve())
+    return o.items.reduce(function(c,it){return c.then(function(){return claim(it,o.ref).then(function(ok){(ok?got:taken).push(it)})})},Promise.resolve())
       .then(function(){
         if(!taken.length) return {ok:true,receipt:null,total:o.total,ref:o.ref};
-        return got.reduce(function(c,it){return c.then(function(){return release(it.id,it.qty,o.ref)})},Promise.resolve())
-          .then(function(){return {ok:false,soldOut:taken.map(function(it){return it.id})}});
+        return got.reduce(function(c,it){return c.then(function(){return release(it,o.ref)})},Promise.resolve())
+          .then(function(){return {ok:false,soldOut:taken.map(function(it){return it.key})}});
       },function(err){
-        return got.reduce(function(c,it){return c.then(function(){return release(it.id,it.qty,o.ref)})},Promise.resolve()).then(function(){throw err});
+        return got.reduce(function(c,it){return c.then(function(){return release(it,o.ref)})},Promise.resolve()).then(function(){throw err});
       });
   }
   var localOnly=false;
   payBtn.addEventListener('click',function(){
     var o=pending; if(!o||payBtn.disabled||PAY_MODE==='off') return;
     payBtn.disabled=true; payBtn.textContent='Processing'; showPayErr('');
-    o.items.forEach(function(it){buying[it.id]=true});
-    function unlock(){o.items.forEach(function(it){delete buying[it.id]});payBtn.disabled=false;payBtn.textContent=payLabel()}
+    o.items.forEach(function(it){buying[it.key]=true});
+    function unlock(){o.items.forEach(function(it){delete buying[it.key]});payBtn.disabled=false;payBtn.textContent=payLabel()}
     var run=PAY_MODE==='square'?squarePay(o):testPay(o).catch(function(){
-      localOnly=true; o.items.forEach(function(it){soldLocal[it.id]=(soldLocal[it.id]||0)+it.qty}); saveSoldLocal();
+      localOnly=true; o.items.forEach(function(it){keysOf(it).forEach(function(k){soldLocal[k]=(soldLocal[k]||0)+it.qty})}); saveSoldLocal();
       return {ok:true,receipt:null,total:o.total,ref:o.ref};
     });
     run.then(function(r){
       if(r.ok){
-        o.items.forEach(function(it){delete cart[it.id]}); save();
+        o.items.forEach(function(it){delete cart[it.key]}); save();
         $('orderText').textContent=o.text.replace(/^Order \S+/,'Order '+r.ref)+'\n\n'+(PAY_MODE==='square'?'Paid with Square: '+money2(r.total!=null?r.total:o.total):'Test order: no payment was taken.');
         var rl=$('receiptLink'); rl.hidden=!r.receipt; if(r.receipt) rl.href=r.receipt;
         var sent=r.sent||{};
@@ -1202,8 +1306,15 @@ a.add{text-align:center;text-decoration:none}
         $('doneTest').hidden=PAY_MODE!=='test'; $('doneLocal').hidden=!(PAY_MODE==='test'&&(localOnly||!db));
         pending=null; coState='done'; unlock(); refreshStock(); stockChanged(); window.scrollTo(0,0); return;
       }
-      r.soldOut.forEach(function(id){delete cart[id]}); save();
-      cartNotice='Just sold to someone else and removed from your order: '+r.soldOut.map(function(id){return byId[id]?byId[id].name:'#'+id}).join(', ')+'.';
+      /* the payment helper names sold-out lines by key ("12" or "12::7"); an older one names them by piece */
+      var names=[];
+      r.soldOut.forEach(function(k){
+        k=String(k); var x=parseKey(k),p=byId[x.id];
+        Object.keys(cart).forEach(function(ck){if(ck===k||(x.label==null&&parseKey(ck).id===x.id)) delete cart[ck]});
+        names.push(p?lineName(p,optOf(p,x.label)):'#'+x.id);
+      });
+      save();
+      cartNotice='Just sold to someone else and removed from your order: '+names.join(', ')+'.';
       pending=null; coState='form'; unlock(); refreshStock(); stockChanged(); window.scrollTo(0,0);
     }).catch(function(e){
       unlock(); showPayErr((e&&e.user)||'The payment did not go through. Please try again.');
@@ -1217,12 +1328,18 @@ a.add{text-align:center;text-decoration:none}
     var t=e.target; if(!t||!t.closest) return; var el,id,p;
     if((el=t.closest('[data-view]'))){openView(el.getAttribute('data-view'));return}
     if(t.closest('[data-qvclose]')){closeView();return}
+    if((el=t.closest('[data-choose]'))){openView(el.getAttribute('data-choose'),true);return}
     if((el=t.closest('[data-add]'))){
       id=el.getAttribute('data-add'); p=byId[id]; if(!p||p.price==null||remaining(p)<=0) return;
-      cartNotice=''; cart[id]=Math.min(remaining(p),(cart[id]||0)+1); save(); render(); closeView(); openCart(); return;
+      var o=optOf(p,el.hasAttribute('data-opt')?el.getAttribute('data-opt'):null);
+      if(hasOpts(p)&&!o){openView(id,true);return}   /* a size or length has to be chosen first */
+      var k=keyOf(p.id,o&&o.label); if(maxFor(p,o)<=(cart[k]||0)) return;
+      cartNotice=''; cart[k]=Math.min(maxFor(p,o),(cart[k]||0)+1); save(); render(); closeView(); openCart(); return;
     }
     if((el=t.closest('[data-remove]'))){delete cart[el.getAttribute('data-remove')]; save(); render(); return}
-    if((el=t.closest('[data-qty]'))){id=el.getAttribute('data-id'); p=byId[id]; cart[id]=Math.max(0,Math.min(remaining(p),(cart[id]||0)+(+el.getAttribute('data-qty')))); if(!cart[id]) delete cart[id]; save(); render(); return}
+    if((el=t.closest('[data-qty]'))){
+      var ck=el.getAttribute('data-id'),cx=parseKey(ck); p=byId[cx.id]; if(!p){delete cart[ck];save();render();return}
+      var co=optOf(p,cx.label); cart[ck]=Math.max(0,Math.min(maxFor(p,co),(cart[ck]||0)+(+el.getAttribute('data-qty')))); if(!cart[ck]) delete cart[ck]; save(); render(); return}
     if(t.closest('[data-close]')){closeCart(); return}
     if(t.closest('#cartOpen')){openCart(); return}
     if(t.closest('#toCheckout')){showCheckout('online'); return}
@@ -1257,7 +1374,7 @@ a.add{text-align:center;text-decoration:none}
       try{
         db.collection('stock').onSnapshot(function(snap){
           var next={};
-          snap.docs.forEach(function(doc){var x=doc.data();if(byId[doc.id]&&x&&+x.sold>0) next[doc.id]=+x.sold});
+          snap.docs.forEach(function(doc){var x=doc.data(),k;try{k=decodeURIComponent(doc.id)}catch(e){k=doc.id}if(byId[parseKey(k).id]&&x&&+x.sold>0) next[k]=+x.sold});
           soldRemote=next; stockChanged();
         },function(){});
       }catch(e){db=null}
@@ -1401,7 +1518,7 @@ a.add{text-align:center;text-decoration:none}
   };
   var lastKind=null;
   function kind(){return form.querySelector('input[name=reason]:checked').value}
-  function pieceRef(p){return 'the '+p.name+(p.price!=null?' ('+money(p.price)+')':'')}
+  function pieceRef(p){return 'the '+p.name+(p.price!=null?' ('+priceText(p)+')':'')}
   function build(){
     var k=kind(),cfg=KINDS[k];
     if(k!==lastKind){
@@ -1443,7 +1560,7 @@ a.add{text-align:center;text-decoration:none}
   document.addEventListener('click',function(e){
     var a=e.target.closest&&e.target.closest('[data-piece],[data-reason],#storeBook'); if(!a) return;
     var pid=a.getAttribute('data-piece'),r=a.getAttribute('data-reason');
-    if(a.id==='storeBook'){pieces=inCart().slice();r='viewing'}
+    if(a.id==='storeBook'){pieces=inCart().map(function(l){return {id:l.id,name:l.name,price:l.price}});r='viewing'}
     if(pid&&byId[pid]){pieces=[byId[pid]]; if(kind()==='gold'&&!r) r='viewing'}
     if(r){var el=$('r-'+r); if(el) el.checked=true}
     build();
