@@ -42,7 +42,7 @@
 {"id": 46, "name": "Sapphire Rectangle Huggie Earrings", "category": "Earrings", "material": "925 Silver & 18K Vermeil", "qty": 1, "price": 65},
 {"id": 47, "name": "Emerald Rectangle Huggie Earrings", "category": "Earrings", "material": "925 Silver & 18K Vermeil", "qty": 1, "price": 65},
 {"id": 48, "name": "Ruby Teardrop and X Bracelet", "category": "Bracelets", "material": "925 Silver & 18K Vermeil", "qty": 1, "price": 495},
-{"id": 49, "name": "Bumblebee Bracelet", "category": "Bracelets", "material": "925 Silver & 18K Vermeil", "qty": 1, "price": 385},
+{"id": 49, "name": "Bumblebee Bracelet", "category": "Bracelets", "material": "925 Silver & 18K Vermeil", "qty": 0, "price": 385},
 {"id": 50, "name": "Black Onyx Signet Ring", "category": "Rings", "material": "925 Silver & 18K Vermeil", "qty": 1, "price": 195, "options": [{"label": "11", "qty": 1}]},
 {"id": 52, "name": "Labradorite Circle Necklace", "category": "Necklaces", "material": "925 Silver & 18K Vermeil", "qty": 0, "price": 285},
 {"id": 54, "name": "Emerald Baguette Open Ring", "category": "Rings", "material": "925 Silver & 18K Vermeil", "qty": 1, "price": 85, "options": [{"label": "Adjustable", "qty": 1}]},
