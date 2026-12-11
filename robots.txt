@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /website/
+Disallow: /Website-Setup-Guide.pdf
+Disallow: /payments-worker.js
+Disallow: /README.txt
+
+Sitemap: https://yongejewelry.com/sitemap.xml
