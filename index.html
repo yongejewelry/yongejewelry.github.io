@@ -144,7 +144,7 @@
    ],
    "hasMerchantReturnPolicy": {
     "@type": "MerchantReturnPolicy",
-    "applicableCountry": "CA",
+    "applicableCountry": ["CA", "US", "AT", "BE", "DK", "FI", "FR", "DE", "GR", "IE", "IT", "NL", "NO", "PL", "PT", "ES", "SE", "CH", "GB"],
     "returnPolicyCategory": "https://schema.org/MerchantReturnFiniteReturnWindow",
     "merchantReturnDays": 30,
     "refundType": "https://schema.org/ExchangeRefund"
@@ -1629,20 +1629,42 @@ a.add{text-align:center;text-decoration:none}
 
   /* ================= search engines: product data and the price list, kept in step with products.json ================= */
   var SITE='https://yongejewelry.com';
+  /* shipping and returns, the same rules as checkout (SHIP above) and the payment helper */
+  var SHIP_EU=['AT','BE','DK','FI','FR','DE','GR','IE','IT','NL','NO','PL','PT','ES','SE','CH','GB'];
+  var SHIP_CA_REST=['AB','BC','MB','NB','NL','NS','NT','NU','PE','QC','SK','YT'];
+  var RETURNS={'@type':'MerchantReturnPolicy',applicableCountry:['CA','US'].concat(SHIP_EU),
+    returnPolicyCategory:'https://schema.org/MerchantReturnFiniteReturnWindow',merchantReturnDays:30,
+    refundType:'https://schema.org/ExchangeRefund'};
+  function shipRule(rate,dest){return {'@type':'OfferShippingDetails',shippingRate:{'@type':'MonetaryAmount',value:rate,currency:'CAD'},shippingDestination:dest}}
+  function shippingFor1(price){
+    function cost(z){var b=SHIP[z],free=b<=20?150:250;return price>=free?0:b}
+    return [
+      shipRule(0,{'@type':'DefinedRegion',addressCountry:'CA',addressRegion:['ON']}),
+      shipRule(cost('CA'),{'@type':'DefinedRegion',addressCountry:'CA',addressRegion:SHIP_CA_REST}),
+      shipRule(cost('US'),{'@type':'DefinedRegion',addressCountry:'US'}),
+      shipRule(cost('INTL'),SHIP_EU.map(function(c){return {'@type':'DefinedRegion',addressCountry:c}}))
+    ];
+  }
   function seoSync(){
     try{
-      var items=PRODUCTS.map(function(p,i){
+      /* only pieces with a price: Google needs an offer (or reviews) on every Product */
+      var items=PRODUCTS.filter(function(p){return p.price!=null}).map(function(p,i){
         var url=SITE+'/#piece-'+p.id,img=p.photo?(/^https?:/.test(p.photo)?p.photo:SITE+'/'+p.photo.replace(/^\/+/,'')):SITE+'/img/products/'+p.id+'.jpg';
         var prod={'@type':'Product','@id':url,name:p.name,image:img,url:url,sku:'YJ-'+p.id,category:p.category,
           description:p.name+(matLabel(p)?' in '+matLabel(p):'')+'. Yonge Jewelry, Kensington Market, Toronto.',
           material:matLabel(p)||undefined,brand:{'@type':'Brand',name:'Yonge Jewelry'}};
-        if(p.price!=null){
-          var ps=hasOpts(p)?p.options.map(function(o){return priceOf(p,o)}).filter(function(v){return v!=null}):[p.price];
-          var hi=Math.max.apply(null,ps),lo=Math.min.apply(null,ps);
-          var av=remaining(p)>0?'https://schema.org/InStock':'https://schema.org/OutOfStock';
-          prod.offers=hi!==lo?{'@type':'AggregateOffer',lowPrice:lo,highPrice:hi,offerCount:ps.length,priceCurrency:'CAD',availability:av,url:url}
-                            :{'@type':'Offer',price:lo,priceCurrency:'CAD',availability:av,itemCondition:'https://schema.org/NewCondition',url:url,seller:{'@id':SITE+'/#store'}};
-        }
+        /* one Offer per distinct price (sizes usually share one), each with shipping and returns */
+        var prices={};
+        if(hasOpts(p)) p.options.forEach(function(o){var v=priceOf(p,o);if(v!=null){prices[v]=prices[v]||remainingOpt(p,o)>0}});
+        else prices[p.price]=remaining(p)>0;
+        var offers=Object.keys(prices).map(function(v){
+          v=+v;
+          return {'@type':'Offer',price:v,priceCurrency:'CAD',
+            availability:prices[v]?'https://schema.org/InStock':'https://schema.org/OutOfStock',
+            itemCondition:'https://schema.org/NewCondition',url:url,seller:{'@id':SITE+'/#store'},
+            shippingDetails:shippingFor1(v),hasMerchantReturnPolicy:RETURNS};
+        });
+        prod.offers=offers.length===1?offers[0]:offers;
         return {'@type':'ListItem',position:i+1,item:prod};
       });
       var el=document.getElementById('ld-products');
